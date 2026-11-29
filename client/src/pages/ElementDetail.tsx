@@ -106,6 +106,33 @@ function computeOpenIntervals(
   return openIntervals;
 }
 
+function mergeContiguousRanges(
+  ranges: Array<{ start: string; end: string }>,
+  asDateStrings: boolean
+): Array<{ start: string; end: string }> {
+  if (ranges.length === 0) return [];
+  const toKey = (v: string) => (asDateStrings ? v : new Date(v).getTime());
+  const sorted = [...ranges].sort((a, b) => {
+    const ka = toKey(a.start);
+    const kb = toKey(b.start);
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+  });
+
+  const merged: Array<{ start: string; end: string }> = [{ ...sorted[0] }];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = merged[merged.length - 1];
+    const curr = sorted[i];
+    if (toKey(curr.start) <= toKey(prev.end)) {
+      if (toKey(curr.end) > toKey(prev.end)) {
+        prev.end = curr.end;
+      }
+    } else {
+      merged.push({ ...curr });
+    }
+  }
+  return merged;
+}
+
 export default function ElementDetail(){
   const { id } = useParams<{id:string}>();
   const { user } = useAuth();
@@ -149,28 +176,28 @@ export default function ElementDetail(){
   // all-day background events - a timed one is dropped without any warning.
   const toCalendarRange = (start:string, end:string) => (isHourly ? { start, end } : toAllDayRange(start, end));
   // The availability feed still contains ranges that have since been booked, so
-  // drop those overlaps - otherwise a reserved day is also counted (and drawn)
-  // as available.
-  const overlapsBooked = (start:string, end:string) =>
-    (bookedRanges ?? []).some(b=> start < b.endTime && b.startTime < end);
+  // carve out booked intervals first so reserved days/hours stay unselectable.
+  const openIntervals = (slots ?? []).flatMap((slot) =>
+    computeOpenIntervals(slot, bookedRanges ?? [])
+  );
 
-  const availabilityEvents = (slots ?? []).flatMap((slot) => {
-    const openIntervals = isHourly
-      ? computeOpenIntervals(slot, bookedRanges ?? [])
-      : overlapsBooked(slot.startTime, slot.endTime)
-      ? []
-      : [{ start: slot.startTime, end: slot.endTime }];
+  // FullCalendar's selectConstraint requires a drag selection to fit inside a
+  // single event with that groupId. Merge contiguous open intervals so
+  // multi-day (and multi-hour) selections across adjacent rows work seamlessly.
+  const mergedOpenRanges = mergeContiguousRanges(
+    openIntervals.map((interval) => toCalendarRange(interval.start, interval.end)),
+    !isHourly
+  );
 
-    return openIntervals.map((interval, idx) => ({
-      id: `avail-${slot.id}-${idx}`,
-      groupId: 'available',
-      ...toCalendarRange(interval.start, interval.end),
-      allDay: !isHourly,
-      backgroundColor: COLOR_AVAILABLE,
-      display: 'background' as const,
-      extendedProps: { kind: 'available' },
-    }));
-  });
+  const availabilityEvents = mergedOpenRanges.map((range, idx) => ({
+    id: `avail-${idx}`,
+    groupId: 'available',
+    ...range,
+    allDay: !isHourly,
+    backgroundColor: COLOR_AVAILABLE,
+    display: 'background' as const,
+    extendedProps: { kind: 'available' },
+  }));
   const bookedEvents = (bookedRanges ?? []).map((b,i)=> ({
     id:`booked-${i}`,
     ...toCalendarRange(b.startTime, b.endTime),
@@ -220,7 +247,7 @@ export default function ElementDetail(){
                 </div>
               )}
               <div className="mt-6 grid grid-cols-3 gap-3 text-center">
-                <div className="rounded-2xl bg-slate-50 px-3 py-3"><div className="text-xs font-bold uppercase tracking-widest text-slate-400">Available</div><div className="mt-1 text-sm font-bold text-slate-900">{availabilityEvents.length} slots</div></div>
+                <div className="rounded-2xl bg-slate-50 px-3 py-3"><div className="text-xs font-bold uppercase tracking-widest text-slate-400">Available</div><div className="mt-1 text-sm font-bold text-slate-900">{openIntervals.length} slots</div></div>
                 <div className="rounded-2xl bg-slate-50 px-3 py-3"><div className="text-xs font-bold uppercase tracking-widest text-slate-400">Pricing</div><div className="mt-1 text-sm font-bold text-slate-900">Instant confirm</div></div>
                 <div className="rounded-2xl bg-slate-50 px-3 py-3"><div className="text-xs font-bold uppercase tracking-widest text-slate-400">Support</div><div className="mt-1 text-sm font-bold text-slate-900">7d help</div></div>
               </div>
